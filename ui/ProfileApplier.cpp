@@ -94,6 +94,58 @@ bool rollback_saved_backup(const QString &orig_profile, const QString &orig_dir)
     return write_backup_object_to_dir(resp["backup"].toObject(), orig_dir);
 }
 
+QString format_rollback_message(const QString &failure_reason, bool restored)
+{
+    if (restored) {
+        return failure_reason + " Original OBS profile was restored from backup.";
+    }
+    return failure_reason + " Automatic rollback also failed — manual recovery backup is saved in: " + backup_dir_path();
+}
+
+bool verify_json_object_file(const QString &path)
+{
+    bool exists = false;
+    const QString raw = HardwareProbe::read_text_file(path, &exists);
+    if (!exists) {
+        return false;
+    }
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8(), &err);
+    return err.error == QJsonParseError::NoError && doc.isObject();
+}
+
+bool verify_saved_profile(
+    const QString &orig_dir,
+    bool apply_stream,
+    const QString &stream_enc,
+    bool apply_rec,
+    const QString &rec_enc)
+{
+    const QString ini_path = orig_dir + "/basic.ini";
+    config_t *vcfg = nullptr;
+    if (config_open(&vcfg, ini_path.toUtf8().constData(), CONFIG_OPEN_EXISTING) != CONFIG_SUCCESS || !vcfg) {
+        return false;
+    }
+    bool ok = (QString::fromUtf8(config_get_string(vcfg, "Output", "Mode")) == "Advanced");
+    if (ok && apply_stream) {
+        ok = (QString::fromUtf8(config_get_string(vcfg, "AdvOut", "Encoder")) == stream_enc);
+    }
+    if (ok && apply_rec) {
+        ok = (QString::fromUtf8(config_get_string(vcfg, "AdvOut", "RecEncoder")) == rec_enc);
+    }
+    config_close(vcfg);
+    if (!ok) {
+        return false;
+    }
+    if (apply_stream && !verify_json_object_file(orig_dir + "/streamEncoder.json")) {
+        return false;
+    }
+    if (apply_rec && !verify_json_object_file(orig_dir + "/recordEncoder.json")) {
+        return false;
+    }
+    return true;
+}
+
 void apply_fps_to_config(config_t *cfg, int fps)
 {
     if (fps == 30 || fps == 60) {
@@ -287,30 +339,29 @@ bool apply_plan(const QJsonObject &plan, QString &out_error)
     const int save_rc = config_save_safe(cfg, "tmp", "bak");
     config_close(cfg);
     if (save_rc != CONFIG_SUCCESS) {
-        rollback_saved_backup(orig_profile, orig_dir);
+        const bool restored = rollback_saved_backup(orig_profile, orig_dir);
         finish_profile_bounce(orig_profile);
-        out_error = "Failed to save basic.ini; profile rolled back cleanly.";
+        out_error = format_rollback_message("Failed to save basic.ini.", restored);
         return false;
     }
 
     if (apply_stream && !write_encoder_json_file(orig_dir + "/streamEncoder.json", stream_enc, plan["stream_encoder_settings"].toObject())) {
-        rollback_saved_backup(orig_profile, orig_dir);
+        const bool restored = rollback_saved_backup(orig_profile, orig_dir);
         finish_profile_bounce(orig_profile);
-        out_error = "Failed to write streamEncoder.json; profile rolled back cleanly.";
+        out_error = format_rollback_message("Failed to write streamEncoder.json.", restored);
         return false;
     }
     if (apply_rec && !write_encoder_json_file(orig_dir + "/recordEncoder.json", rec_enc, plan["rec_encoder_settings"].toObject())) {
-        rollback_saved_backup(orig_profile, orig_dir);
+        const bool restored = rollback_saved_backup(orig_profile, orig_dir);
         finish_profile_bounce(orig_profile);
-        out_error = "Failed to write recordEncoder.json; profile rolled back cleanly.";
+        out_error = format_rollback_message("Failed to write recordEncoder.json.", restored);
         return false;
     }
 
-    QFile verify_ini(ini_path);
-    if (!verify_ini.exists() || verify_ini.size() <= 0) {
-        rollback_saved_backup(orig_profile, orig_dir);
+    if (!verify_saved_profile(orig_dir, apply_stream, stream_enc, apply_rec, rec_enc)) {
+        const bool restored = rollback_saved_backup(orig_profile, orig_dir);
         finish_profile_bounce(orig_profile);
-        out_error = "Saved basic.ini could not be verified; profile rolled back cleanly.";
+        out_error = format_rollback_message("Saved profile configuration could not be verified.", restored);
         return false;
     }
 
@@ -353,24 +404,24 @@ bool restore_backup(QString &out_error)
 
     // Capture current state in memory so a partial restore failure can roll back.
     bool cur_has_ini = false, cur_has_se = false, cur_has_re = false;
+    const QString ini_cur = HardwareProbe::read_text_file(orig_dir + "/basic.ini", &cur_has_ini);
+    const QString se_cur = HardwareProbe::read_text_file(orig_dir + "/streamEncoder.json", &cur_has_se);
+    const QString re_cur = HardwareProbe::read_text_file(orig_dir + "/recordEncoder.json", &cur_has_re);
     const QJsonObject pre_restore{
-        {"basic_ini_raw", HardwareProbe::read_text_file(orig_dir + "/basic.ini", &cur_has_ini)},
+        {"basic_ini_raw", ini_cur},
         {"had_stream_encoder_json", cur_has_se},
-        {"stream_encoder_raw", HardwareProbe::read_text_file(orig_dir + "/streamEncoder.json", &cur_has_se)},
+        {"stream_encoder_raw", se_cur},
         {"had_record_encoder_json", cur_has_re},
-        {"record_encoder_raw", HardwareProbe::read_text_file(orig_dir + "/recordEncoder.json", &cur_has_re)},
+        {"record_encoder_raw", re_cur},
     };
-    QJsonObject pre_restore_fixed = pre_restore;
-    pre_restore_fixed["had_stream_encoder_json"] = cur_has_se;
-    pre_restore_fixed["had_record_encoder_json"] = cur_has_re;
 
     begin_profile_bounce();
     if (!write_backup_object_to_dir(b, orig_dir)) {
-        if (cur_has_ini) {
-            write_backup_object_to_dir(pre_restore_fixed, orig_dir);
-        }
+        const bool reverted = cur_has_ini && write_backup_object_to_dir(pre_restore, orig_dir);
         finish_profile_bounce(orig_profile);
-        out_error = "Failed to write restored profile files to disk.";
+        out_error = reverted
+            ? "Failed to write restored profile files. Your previous profile files were kept intact."
+            : "Failed to write restored profile files and revert failed — manual recovery backup is saved in: " + backup_dir_path();
         return false;
     }
     finish_profile_bounce(orig_profile);

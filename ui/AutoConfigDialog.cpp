@@ -380,7 +380,7 @@ void AutoConfigDialog::build_ui()
     close_btn->setStyleSheet(PlexusUi::compactActionButtonStyle());
     connect(close_btn, &QPushButton::clicked, this, &QDialog::accept);
 
-    auto *ver_lbl = new QLabel(QString::fromUtf8("Plexus Forge \xc2\xb7 v1.0.1"), this);
+    auto *ver_lbl = new QLabel(QString::fromUtf8("Plexus Forge \xc2\xb7 v1.0.2"), this);
     ver_lbl->setStyleSheet(PlexusUi::mutedStyle(10));
 
     foot->addWidget(restore_btn_);

@@ -37,7 +37,7 @@ void on_frontend_event(obs_frontend_event event, void *)
 bool obs_module_load(void)
 {
     obs_frontend_add_event_callback(on_frontend_event, nullptr);
-    blog(LOG_INFO, "[obs-autoconfig] Loaded v1.0.1 (Plexus Forge)");
+    blog(LOG_INFO, "[obs-autoconfig] Loaded v1.0.2 (Plexus Forge)");
     return true;
 }
 

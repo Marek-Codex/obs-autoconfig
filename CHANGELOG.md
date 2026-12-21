@@ -2,6 +2,13 @@
 
 All notable changes to **OBS Auto-Config Pro** are documented in this file.
 
+## [1.0.2] — 2026-12-21
+
+### Fixed
+- **Truthful rollback reporting:** Checked the return value of `rollback_saved_backup()` and `restore_backup()` revert attempts so users are only told their profile was restored when rollback actually succeeded; otherwise the error names the backup directory path for manual recovery.
+- **Parsed profile verification:** Verified `basic.ini` parses with `[Output] Mode=Advanced` and expected encoder IDs, and verified written encoder JSON files parse as valid JSON objects before reporting success.
+- Cleaned up `pre_restore` snapshot initialization in `restore_backup()`.
+
 ## [1.0.1] — 2026-12-21
 
 ### Fixed
