@@ -23,6 +23,14 @@ namespace {
 constexpr const char *kBounceProfile = "__obs_autoconfig_reload__";
 std::atomic<bool> g_applying{false};
 
+struct ApplyingGuard {
+    std::atomic<bool> &flag;
+    explicit ApplyingGuard(std::atomic<bool> &f) : flag(f) {}
+    ~ApplyingGuard() { flag.store(false); }
+    ApplyingGuard(const ApplyingGuard &) = delete;
+    ApplyingGuard &operator=(const ApplyingGuard &) = delete;
+};
+
 QString backup_dir_path()
 {
     char *dir = obs_module_config_path("backups");
@@ -42,19 +50,48 @@ bool write_text_atomic(const QString &path, const QString &text)
     return f.write(bytes) == bytes.size() && f.commit();
 }
 
-void write_encoder_json_file(const QString &path, const QString &enc_id, const QJsonObject &desired)
+bool write_encoder_json_file(const QString &path, const QString &enc_id, const QJsonObject &desired)
 {
     if (enc_id == "none" || desired.isEmpty()) {
-        write_text_atomic(path, "{}\n");
-        return;
+        return write_text_atomic(path, "{}\n");
     }
     const QJsonObject clean = HardwareProbe::sanitize_encoder_json(enc_id, desired);
     const QByteArray json = QJsonDocument(clean).toJson(QJsonDocument::Indented);
     obs_data_t *d = obs_data_create_from_json(json.constData());
-    if (d) {
-        obs_data_save_json_safe(d, path.toUtf8().constData(), "tmp", "bak");
-        obs_data_release(d);
+    if (!d) {
+        return false;
     }
+    const bool ok = obs_data_save_json_safe(d, path.toUtf8().constData(), "tmp", "bak");
+    obs_data_release(d);
+    return ok;
+}
+
+bool write_backup_object_to_dir(const QJsonObject &b, const QString &orig_dir)
+{
+    bool ok = write_text_atomic(orig_dir + "/basic.ini", b["basic_ini_raw"].toString());
+    const QString se_path = orig_dir + "/streamEncoder.json";
+    if (b["had_stream_encoder_json"].toBool()) {
+        ok = write_text_atomic(se_path, b["stream_encoder_raw"].toString()) && ok;
+    } else if (QFile::exists(se_path)) {
+        ok = QFile::remove(se_path) && ok;
+    }
+    const QString re_path = orig_dir + "/recordEncoder.json";
+    if (b["had_record_encoder_json"].toBool()) {
+        ok = write_text_atomic(re_path, b["record_encoder_raw"].toString()) && ok;
+    } else if (QFile::exists(re_path)) {
+        ok = QFile::remove(re_path) && ok;
+    }
+    return ok;
+}
+
+bool rollback_saved_backup(const QString &orig_profile, const QString &orig_dir)
+{
+    const QJsonObject resp = SvgIcon::parse_json_obj(
+        autoconfig_backup_load_json(backup_dir_path().toUtf8().constData(), orig_profile.toUtf8().constData()));
+    if (!resp["ok"].toBool()) {
+        return false;
+    }
+    return write_backup_object_to_dir(resp["backup"].toObject(), orig_dir);
 }
 
 void apply_fps_to_config(config_t *cfg, int fps)
@@ -159,8 +196,8 @@ bool apply_plan(const QJsonObject &plan, QString &out_error)
         out_error = "Another apply operation is already in progress.";
         return false;
     }
+    ApplyingGuard guard(g_applying);
     if (is_obs_output_busy()) {
-        g_applying.store(false);
         out_error = "Stop streaming, recording, replay buffer, and virtual camera before applying.";
         return false;
     }
@@ -173,13 +210,11 @@ bool apply_plan(const QJsonObject &plan, QString &out_error)
     bfree(ppath);
 
     if (orig_profile.isEmpty() || orig_dir.isEmpty()) {
-        g_applying.store(false);
         out_error = "Active OBS profile path could not be resolved.";
         return false;
     }
 
     if (!save_current_backup(orig_profile, orig_dir, out_error)) {
-        g_applying.store(false);
         return false;
     }
 
@@ -190,7 +225,6 @@ bool apply_plan(const QJsonObject &plan, QString &out_error)
     config_t *cfg = nullptr;
     if (config_open(&cfg, ini_path.toUtf8().constData(), CONFIG_OPEN_EXISTING) != CONFIG_SUCCESS || !cfg) {
         finish_profile_bounce(orig_profile);
-        g_applying.store(false);
         out_error = "Could not open basic.ini for editing.";
         return false;
     }
@@ -250,19 +284,38 @@ bool apply_plan(const QJsonObject &plan, QString &out_error)
     config_set_string(cfg, "Video", "ScaleType", video["scale_type"].toString("lanczos").toUtf8().constData());
     config_set_int(cfg, "Audio", "SampleRate", audio["sample_rate"].toInt(48000));
 
-    config_save_safe(cfg, "tmp", "bak");
+    const int save_rc = config_save_safe(cfg, "tmp", "bak");
     config_close(cfg);
-
-    if (apply_stream) {
-        write_encoder_json_file(orig_dir + "/streamEncoder.json", stream_enc, plan["stream_encoder_settings"].toObject());
+    if (save_rc != CONFIG_SUCCESS) {
+        rollback_saved_backup(orig_profile, orig_dir);
+        finish_profile_bounce(orig_profile);
+        out_error = "Failed to save basic.ini; profile rolled back cleanly.";
+        return false;
     }
-    if (apply_rec) {
-        write_encoder_json_file(orig_dir + "/recordEncoder.json", rec_enc, plan["rec_encoder_settings"].toObject());
+
+    if (apply_stream && !write_encoder_json_file(orig_dir + "/streamEncoder.json", stream_enc, plan["stream_encoder_settings"].toObject())) {
+        rollback_saved_backup(orig_profile, orig_dir);
+        finish_profile_bounce(orig_profile);
+        out_error = "Failed to write streamEncoder.json; profile rolled back cleanly.";
+        return false;
+    }
+    if (apply_rec && !write_encoder_json_file(orig_dir + "/recordEncoder.json", rec_enc, plan["rec_encoder_settings"].toObject())) {
+        rollback_saved_backup(orig_profile, orig_dir);
+        finish_profile_bounce(orig_profile);
+        out_error = "Failed to write recordEncoder.json; profile rolled back cleanly.";
+        return false;
+    }
+
+    QFile verify_ini(ini_path);
+    if (!verify_ini.exists() || verify_ini.size() <= 0) {
+        rollback_saved_backup(orig_profile, orig_dir);
+        finish_profile_bounce(orig_profile);
+        out_error = "Saved basic.ini could not be verified; profile rolled back cleanly.";
+        return false;
     }
 
     // Reload orig_profile cleanly into OBSBasic RAM (runs ResetVideo + ResetAudio + ResetOutputs!)
     finish_profile_bounce(orig_profile);
-    g_applying.store(false);
     return true;
 }
 
@@ -272,8 +325,8 @@ bool restore_backup(QString &out_error)
         out_error = "Another apply operation is already in progress.";
         return false;
     }
+    ApplyingGuard guard(g_applying);
     if (is_obs_output_busy()) {
-        g_applying.store(false);
         out_error = "Stop streaming, recording, replay buffer, and virtual camera before restoring.";
         return false;
     }
@@ -285,29 +338,42 @@ bool restore_backup(QString &out_error)
     bfree(pname);
     bfree(ppath);
 
+    if (orig_profile.isEmpty() || orig_dir.isEmpty()) {
+        out_error = "Active OBS profile path could not be resolved.";
+        return false;
+    }
+
     const QJsonObject resp = SvgIcon::parse_json_obj(
         autoconfig_backup_load_json(backup_dir_path().toUtf8().constData(), orig_profile.toUtf8().constData()));
     if (!resp["ok"].toBool()) {
-        g_applying.store(false);
         out_error = resp["error"].toString("No backup available for this profile.");
         return false;
     }
     const QJsonObject b = resp["backup"].toObject();
 
+    // Capture current state in memory so a partial restore failure can roll back.
+    bool cur_has_ini = false, cur_has_se = false, cur_has_re = false;
+    const QJsonObject pre_restore{
+        {"basic_ini_raw", HardwareProbe::read_text_file(orig_dir + "/basic.ini", &cur_has_ini)},
+        {"had_stream_encoder_json", cur_has_se},
+        {"stream_encoder_raw", HardwareProbe::read_text_file(orig_dir + "/streamEncoder.json", &cur_has_se)},
+        {"had_record_encoder_json", cur_has_re},
+        {"record_encoder_raw", HardwareProbe::read_text_file(orig_dir + "/recordEncoder.json", &cur_has_re)},
+    };
+    QJsonObject pre_restore_fixed = pre_restore;
+    pre_restore_fixed["had_stream_encoder_json"] = cur_has_se;
+    pre_restore_fixed["had_record_encoder_json"] = cur_has_re;
+
     begin_profile_bounce();
-    write_text_atomic(orig_dir + "/basic.ini", b["basic_ini_raw"].toString());
-    if (b["had_stream_encoder_json"].toBool()) {
-        write_text_atomic(orig_dir + "/streamEncoder.json", b["stream_encoder_raw"].toString());
-    } else {
-        QFile::remove(orig_dir + "/streamEncoder.json");
-    }
-    if (b["had_record_encoder_json"].toBool()) {
-        write_text_atomic(orig_dir + "/recordEncoder.json", b["record_encoder_raw"].toString());
-    } else {
-        QFile::remove(orig_dir + "/recordEncoder.json");
+    if (!write_backup_object_to_dir(b, orig_dir)) {
+        if (cur_has_ini) {
+            write_backup_object_to_dir(pre_restore_fixed, orig_dir);
+        }
+        finish_profile_bounce(orig_profile);
+        out_error = "Failed to write restored profile files to disk.";
+        return false;
     }
     finish_profile_bounce(orig_profile);
-    g_applying.store(false);
     return true;
 }
 

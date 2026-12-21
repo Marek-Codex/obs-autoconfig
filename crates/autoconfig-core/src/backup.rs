@@ -128,4 +128,35 @@ mod tests {
         assert!(loaded.had_record_encoder_json);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn reports_error_for_empty_profile_missing_backup_and_corrupt_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "obs_autoconfig_bak_err_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let empty = ProfileBackup {
+            schema_version: 1,
+            profile_name: "   ".into(),
+            created_unix_sec: 1,
+            basic_ini_raw: String::new(),
+            had_stream_encoder_json: false,
+            stream_encoder_raw: String::new(),
+            had_record_encoder_json: false,
+            record_encoder_raw: String::new(),
+        };
+        assert!(save_backup(&dir, empty).is_err());
+        assert!(load_backup(&dir, "DoesNotExist").is_err());
+        assert!(!backup_status(&dir, "DoesNotExist").exists);
+
+        fs::create_dir_all(&dir).unwrap();
+        let bad_path = backup_file_path(&dir, "Corrupt");
+        fs::write(&bad_path, "{ not valid json").unwrap();
+        assert!(load_backup(&dir, "Corrupt").is_err());
+        assert!(!backup_status(&dir, "Corrupt").exists);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
