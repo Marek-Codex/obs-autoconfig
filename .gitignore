@@ -1,0 +1,13 @@
+/target/
+/.build/
+/.deps/
+/dist/
+*.obj
+*.pdb
+*.lib
+*.dll
+*.exe
+*.zip
+*.part
+.DS_Store
+Thumbs.db
