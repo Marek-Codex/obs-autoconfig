@@ -2,6 +2,13 @@
 
 All notable changes to **OBS Auto-Config Pro** are documented in this file.
 
+## [1.0.3] — 2026-12-23
+
+### Changed & Fixed
+- **OBS Studio 33+ flattened packaging:** Switched ZIP/installer output to `obs-autoconfig\obs-autoconfig.dll` + `data\` (no `bin\64bit\`).
+- **Safe upgrade cleanup:** `install.ps1` and the Inno Setup installer detect and safely remove obsolete legacy `bin\64bit\` DLL files after successful installation (with OBS closed).
+- **Portable OBS documentation:** Updated `README.md` ZIP instructions for both standard (`C:\ProgramData\obs-studio\plugins\`) and portable (`<OBS root>\plugins\`) OBS installs.
+
 ## [1.0.2] — 2026-12-21
 
 ### Fixed

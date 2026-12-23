@@ -52,13 +52,17 @@ Set your destination in OBS first, open **`Tools → Auto-Config Wizard (Advance
 ## Installation
 
 ### Option A: Windows Installer (Recommended)
-1. Download **`obs-autoconfig-1.0.2-windows-x64-installer.exe`** from [Releases](https://github.com/Marek-Codex/obs-autoconfig/releases).
+1. Download **`obs-autoconfig-1.0.3-windows-x64-installer.exe`** from [Releases](https://github.com/Marek-Codex/obs-autoconfig/releases).
 2. Close OBS Studio and run the installer.
    - Checks if OBS is running, detects existing installs cleanly, and registers in Windows **Installed Apps** for easy updates/uninstall.
 
 ### Option B: Portable ZIP
-1. Download **`obs-autoconfig-1.0.2-windows-x64.zip`** from [Releases](https://github.com/Marek-Codex/obs-autoconfig/releases).
-2. Close OBS, extract `obs-autoconfig` into `C:\ProgramData\obs-studio\plugins\`, and reopen OBS.
+1. Download **`obs-autoconfig-1.0.3-windows-x64.zip`** from [Releases](https://github.com/Marek-Codex/obs-autoconfig/releases).
+2. Close OBS Studio and extract the `obs-autoconfig` folder into:
+   - **Standard Windows OBS:** `C:\ProgramData\obs-studio\plugins\` → `C:\ProgramData\obs-studio\plugins\obs-autoconfig\obs-autoconfig.dll` + `data\`
+   - **Portable OBS (`portable_mode` / `--portable`):** `<OBS root>\plugins\` *(portable OBS ignores `ProgramData`)*
+3. If upgrading via ZIP from an older release, delete any legacy `obs-autoconfig\bin\64bit\` folder after extracting so OBS loads only the new flattened DLL without a legacy warning.
+4. Reopen OBS Studio.
 
 ---
 

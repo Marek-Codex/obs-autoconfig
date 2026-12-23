@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.2",
+    [string]$Version = "1.0.3",
     [switch]$SkipBuild
 )
 
@@ -28,16 +28,14 @@ if (Test-Path $DistDir) {
     New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $PluginStage "bin\64bit") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $PluginStage "data\locale") | Out-Null
 
-Copy-Item -Path $BuildDll -Destination (Join-Path $PluginStage "bin\64bit\obs-autoconfig.dll") -Force
+Copy-Item -Path $BuildDll -Destination (Join-Path $PluginStage "obs-autoconfig.dll") -Force
 Copy-Item -Path (Join-Path $RepoRoot "data\locale\en-US.ini") -Destination (Join-Path $PluginStage "data\locale\en-US.ini") -Force
-Copy-Item -Path (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $PluginStage "LICENSE") -Force
 Copy-Item -Path (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $StageRoot "LICENSE") -Force
 
 $ZipPath = Join-Path $DistDir "obs-autoconfig-$Version-windows-x64.zip"
-Compress-Archive -Path $PluginStage -DestinationPath $ZipPath -Force
+Compress-Archive -Path $PluginStage, (Join-Path $StageRoot "LICENSE") -DestinationPath $ZipPath -Force
 Write-Host "[package] Created $ZipPath"
 
 $Iscc = @(
